@@ -2,11 +2,15 @@
 
 [![CI](https://github.com/VictorNagibator/pg_scheduler/actions/workflows/ci.yml/badge.svg)](https://github.com/VictorNagibator/pg_scheduler/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![pgext.cloud](https://img.shields.io/badge/pgext.cloud-scheduler-336791?logo=postgresql&logoColor=white)](https://pgext.cloud/e/scheduler/)
 
 `pg_scheduler` is a PostgreSQL extension that runs SQL statements and shell
 commands on a schedule, from a background worker inside the database server.
 No cron, no external daemon: jobs, their state and their execution history
 live in ordinary tables.
+
+The extension is listed in the [pgext.cloud](https://pgext.cloud/e/scheduler/)
+PostgreSQL extension catalog under the name `scheduler`.
 
 Supported PostgreSQL versions: **14, 15, 16, 17, 18 and 19** (every one is built
 and tested by CI).
