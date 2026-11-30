@@ -22,6 +22,8 @@
 
 ### Changed
 
+* Added PostgreSQL 19 support (tested by CI).
+
 * Every job runs in its own transaction.
 * A recurring job's `next_run` is its last start time plus the interval.
   Previously, it was the time the run finished plus the interval.

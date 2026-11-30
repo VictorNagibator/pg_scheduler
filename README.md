@@ -8,7 +8,7 @@ commands on a schedule, from a background worker inside the database server.
 No cron, no external daemon: jobs, their state and their execution history
 live in ordinary tables.
 
-Supported PostgreSQL versions: **14, 15, 16, 17 and 18** (every one is built
+Supported PostgreSQL versions: **14, 15, 16, 17, 18 and 19** (every one is built
 and tested by CI).
 
 ## Features
@@ -48,7 +48,7 @@ does not open a network connection, so it needs no password and no
 
 ## Installation
 
-Requirements: PostgreSQL 14–18 with its server development headers
+Requirements: PostgreSQL 14–19 with its server development headers
 (`postgresql-server-dev-NN` on Debian/Ubuntu), a C compiler and `make`.
 
 1. **Build and install**
