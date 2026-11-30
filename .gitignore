@@ -14,3 +14,6 @@
 /tmp_check_iso/
 /log/
 /output_iso/
+
+# Cluster created by run_tests.sh
+/tmp_cluster/

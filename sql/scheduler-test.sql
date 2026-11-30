@@ -24,13 +24,10 @@ SELECT scheduler.delete_job('test_sql');
 -- Next line should return 0 rows
 SELECT * FROM scheduler.jobs WHERE job_name = 'test_sql';
 
--- 5. Test EXECUTE_JOB logging and retry
--- Create a helper table
-CREATE TABLE scheduler.test_data(id serial primary key, marker text);
-
--- Add a shell job that appends to test_data
+-- 5. Test EXECUTE_JOB logging
+-- Add a one-time shell job (the command has no side effects)
 SELECT scheduler.add_or_update_job(
-  'test_shell', 'shell', 'echo hello >> /tmp/scheduler_test.log', NULL, NOW(), 1
+  'test_shell', 'shell', 'true', NULL, NOW(), 1
 );
 
 -- Directly invoke execution; expect job_log entry
@@ -41,5 +38,4 @@ SELECT status, message FROM scheduler.job_logs
   WHERE job_id = (SELECT job_id FROM scheduler.jobs WHERE job_name = 'test_shell');
 
 -- 6. Cleanup
-DROP TABLE scheduler.test_data;
 SELECT scheduler.delete_job('test_shell');

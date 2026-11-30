@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [14, 15, 16, 17, 18]
+        pg: [14, 15, 16, 17, 18, 19]
 
     env:
       PGHOST: 127.0.0.1
@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install PostgreSQL ${{ matrix.pg }} from PGDG
         run: |
@@ -45,7 +45,7 @@ jobs:
           echo "/usr/lib/postgresql/${{ matrix.pg }}/bin" >> "$GITHUB_PATH"
 
       - name: Build extension
-        run: make USE_PGXS=1 PG_CONFIG="$PG_CONFIG"
+        run: make USE_PGXS=1 PG_CONFIG="$PG_CONFIG" PROFILE="-Werror"
 
       - name: Install extension
         run: sudo make USE_PGXS=1 PG_CONFIG="$PG_CONFIG" install
@@ -71,3 +71,14 @@ jobs:
 
       - name: Run regression and TAP tests
         run: make USE_PGXS=1 PG_CONFIG="$PG_CONFIG" installcheck
+
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-pg${{ matrix.pg }}
+          path: |
+            regression.diffs
+            results/
+            tmp_check/log/
+          if-no-files-found: ignore

@@ -1,7 +1,6 @@
-# scheduler.control
-
-comment = 'PostgreSQL Job Scheduler'
-default_version = '1.0'
+# scheduler extension
+comment = 'Job scheduler for SQL and shell commands'
+default_version = '1.1'
 module_pathname = '$libdir/scheduler'
 superuser = true
-relocatable = true
+relocatable = false

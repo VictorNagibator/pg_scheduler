@@ -1,212 +1,283 @@
-# PostgreSQL Job Scheduler Extension
+# pg_scheduler
 
 [![CI](https://github.com/VictorNagibator/pg_scheduler/actions/workflows/ci.yml/badge.svg)](https://github.com/VictorNagibator/pg_scheduler/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-`pg_scheduler` is a PostgreSQL extension that enables flexible scheduling and execution of SQL and shell jobs directly within your database.
+`pg_scheduler` is a PostgreSQL extension that runs SQL statements and shell
+commands on a schedule, from a background worker inside the database server.
+No cron, no external daemon: jobs, their state and their execution history
+live in ordinary tables.
 
-Supported PostgreSQL versions: **14, 15, 16, 17 and 18** (the build is exercised on every one of them by CI).
+Supported PostgreSQL versions: **14, 15, 16, 17, 18 and 19** (every one is built
+and tested by CI).
 
 ## Features
 
-* **SQL and Shell Jobs**: Define jobs that execute SQL statements or shell commands safely via `COPY PROGRAM`.
-* **Recurring Scheduling**: Schedule jobs at fixed intervals (e.g., every minute, hourly, daily) with optional start times.
-* **One-Time Jobs**: Schedule single-run tasks at a specified timestamp.
-* **Retry Logic**: Automatically retry failed jobs up to a configurable maximum, then disable on persistent failure.
-* **Execution Logs**: Historical job logs with timestamps, durations, status, and error messages.
-* **Enable/Disable**: Control job execution without dropping definitions.
-* **Background Worker**: Integrated BGWorker polls and dispatches due jobs.
-* **Simple API**: PL/pgSQL functions for adding, toggling, deleting, and executing jobs.
+* **SQL and shell jobs**: run any SQL statement, or a shell command through
+  `COPY ... TO PROGRAM`.
+* **Recurring jobs**: run every `interval`, optionally starting at a given time.
+* **One-time jobs**: run once at a given time, then switch off.
+* **Retries**: a failing job is retried and disabled after `max_attempts`
+  consecutive failures.
+* **Execution log**: every run is recorded with its start time, duration,
+  status and error message.
+* **Isolation**: every job runs in its own transaction, so one failing or slow
+  job does not affect the others.
+* **Live configuration**: the polling interval and the target database can be
+  changed with a configuration reload, no restart needed.
 
-## Prerequisites
+## How it works
 
-* PostgreSQL 14-18
-* C compiler
-* PostgreSQL server development headers and libraries
+```
+postmaster
+  └─ pg_scheduler background worker  (connected to scheduler.database)
+       every scheduler.wake_interval:
+         1. SELECT the jobs WHERE enabled AND next_run <= now()
+         2. for each job, in its own transaction:
+              lock the row (FOR UPDATE SKIP LOCKED)
+              SELECT scheduler.execute_job(job_id)
+                ├─ run the command (errors are caught)
+                ├─ update last_run / last_status / next_run / attempts
+                └─ INSERT INTO scheduler.job_logs
+```
+
+The worker is an in-server backend that runs as the bootstrap superuser. It
+does not open a network connection, so it needs no password and no
+`pg_hba.conf` entry. It shows up in `pg_stat_activity` with
+`backend_type = 'pg_scheduler'`.
 
 ## Installation
 
-1. **Clone the repository**
+Requirements: PostgreSQL 14–19 with its server development headers
+(`postgresql-server-dev-NN` on Debian/Ubuntu), a C compiler and `make`.
+
+1. **Build and install**
 
    ```sh
    git clone https://github.com/VictorNagibator/pg_scheduler.git
-   ```
-   
-2. **Build and install extension**
-
-   ```sh
+   cd pg_scheduler
    make USE_PGXS=1
    sudo make USE_PGXS=1 install
    ```
-3. **Enable shared preload library**
-   Edit your `postgresql.conf`:
+
+   With several PostgreSQL versions installed, pick one with
+   `PG_CONFIG=/usr/lib/postgresql/17/bin/pg_config`.
+
+2. **Load the library at server start** in `postgresql.conf`:
 
    ```conf
    shared_preload_libraries = 'scheduler'
    ```
-4. **Restart PostgreSQL**
+
+3. **Restart PostgreSQL**
 
    ```sh
    sudo systemctl restart postgresql
    ```
-5. **Create extension in your database**
+
+4. **Create the extension** in the database named by `scheduler.database`
+   (`postgres` by default):
 
    ```sql
    CREATE EXTENSION scheduler;
    ```
 
-## API Reference
+### Upgrading from 1.0
 
-All PL/pgSQL functions reside in the `scheduler` schema:
+Install the new version as above, restart the server (to load the new
+library), then run:
 
-| Function                                                                           | Description                                 |
-| ---------------------------------------------------------------------------------- | ------------------------------------------- |
-| `scheduler.add_or_update_job(name, type, cmd, interval, start_time, max_attempts)` | Add or update a job definition.             |
-| `scheduler.toggle_job(name, enabled)`                                              | Enable or disable a job by name.            |
-| `scheduler.delete_job(name)`                                                       | Remove a job and its logs.                  |
-| `scheduler.execute_job(job_id)`                                                    | Manually execute a job (for testing).       |
-| `scheduler.execute_shell_command(cmd)`                                             | Execute a shell command via `COPY PROGRAM`. |
+```sql
+ALTER EXTENSION scheduler UPDATE TO '1.1';
+```
 
-### Table: `scheduler.jobs`
+See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
-Stores job definitions and next-run state:
+## Configuration
 
-| Column              | Type          | Description                            |
-| ------------------- | ------------- | -------------------------------------- |
-| `job_id`            | `SERIAL`      | Unique job identifier                  |
-| `job_name`          | `TEXT`        | Human-readable unique name             |
-| `job_type`          | `TEXT`        | `'sql'` or `'shell'`                   |
-| `command`           | `TEXT`        | SQL or shell command                   |
-| `schedule_interval` | `INTERVAL`    | Recurrence interval (nullable)         |
-| `schedule_time`     | `TIMESTAMPTZ` | Specific start timestamp (nullable)    |
-| `enabled`           | `BOOLEAN`     | Whether the job is active              |
-| `last_run`          | `TIMESTAMPTZ` | Timestamp of last execution            |
-| `next_run`          | `TIMESTAMPTZ` | Next scheduled execution time          |
-| `last_status`       | `BOOLEAN`     | Success of last run                    |
-| `last_message`      | `TEXT`        | Error message of last failure (if any) |
-| `max_attempts`      | `INT`         | Maximum retries before disabling       |
-| `current_attempts`  | `INT`         | Consecutive failures count             |
-| `created_at`        | `TIMESTAMPTZ` | Creation timestamp                     |
-| `updated_at`        | `TIMESTAMPTZ` | Last modification timestamp            |
+Both settings can be changed in `postgresql.conf` and applied with
+`SELECT pg_reload_conf();`.
 
-## Time Notation Conventions
+| Setting                   | Default      | Description |
+| ------------------------- | ------------ | ----------- |
+| `scheduler.wake_interval` | `'10s'`      | How often the worker looks for due jobs. |
+| `scheduler.database`      | `'postgres'` | Database where the extension is installed. Changing it restarts the worker, which then reconnects to the new database. |
 
-When configuring scheduling intervals via GUC or SQL functions, time units must follow these rules:
+`scheduler.wake_interval` is a non-negative integer followed by a unit, with
+no space: `s` (seconds), `min`, `h`, `d`, `w` (7 days) or `mon` (30 days).
+Without a unit, seconds are assumed. An invalid value is rejected with an
+error in the server log, and the previous value is kept.
 
-1) Use an integer value immediately followed by a unit abbreviation, without spaces (e.g., `10s`, `5min`, `1h`).
-
-2) Supported units:
-
-   - `s` — seconds
-   
-   - `min` — minutes (60 seconds)
-   
-   - `h` — hours (3,600 seconds)
-   
-   - `d` — days (86,400 seconds)
-   
-   - `w` — weeks (7 days)
-   
-   - `mon` — months (30 days approximation)
-
-3) If no unit is provided, seconds are assumed (e.g., `10` is treated as `10s`).
-
-4) Intervals passed to SQL functions must conform to PostgreSQL interval syntax (e.g., `'1 day'`, `'30 minutes'`).
-
-## Additional GUC Parameters
-
-The scheduler extension exposes several custom GUC settings for advanced configuration. These can be set in `postgresql.conf` or via SQL:
-
-- `scheduler.wake_interval` (string, default: '10s')
-
-   Interval between scheduler polling cycles. Accepts same time notation as above.
-
-- `scheduler.database` (string, default: 'postgres')
-
-   Name of the database containing the scheduler schema and job tables.
-
-To customize, add entries such as:
-
-```sh
+```conf
 scheduler.wake_interval = '30s'
 scheduler.database = 'analytics'
 ```
 
-## Usage Examples
+The wake interval sets the resolution of the scheduler: a job is never started
+earlier than its `next_run`, but may start up to one wake interval later.
 
-### Adding a Recurring SQL Job
+## API
+
+All objects live in the `scheduler` schema. The functions require superuser
+privileges by default. Grant `EXECUTE` and table privileges explicitly if other
+roles should manage jobs.
+
+| Function | Description |
+| -------- | ----------- |
+| `add_or_update_job(p_name, p_type, p_cmd, p_interval DEFAULT NULL, p_time DEFAULT NULL, p_max_attempts DEFAULT 3)` | Create a job, or update the job with that name. Updating re-enables the job and resets its failure counter. Returns `'created'` or `'updated'`. |
+| `toggle_job(name, enabled)` | Enable or disable a job. |
+| `delete_job(name)` | Delete a job together with its log. |
+| `execute_job(job_id)` | Run a job right now, as the worker would. |
+| `execute_shell_command(command)` | Run a shell command through `COPY ... TO PROGRAM`. |
+
+### Scheduling rules
+
+| `p_interval` | `p_time`    | Behaviour |
+| ---------- | ------------- | --------- |
+| set        | in the future | First run at `start_time`, then every `interval`. |
+| set        | past / `NULL` | First run after one `interval`, then every `interval`. |
+| `NULL`     | set           | One run at `start_time`. The job is disabled after it succeeds. |
+| `NULL`     | `NULL`        | One run as soon as possible. The job is disabled after it succeeds. |
+
+After each run of a recurring job, `next_run` becomes the start of that run
+plus `interval`. A failed run counts towards `max_attempts`. A recurring job
+retries at its next slot, a one-time job at the next wakeup. Once a job reaches
+`max_attempts` consecutive failures, it is disabled.
+
+### Table `scheduler.jobs`
+
+| Column              | Type          | Description |
+| ------------------- | ------------- | ----------- |
+| `job_id`            | `SERIAL`      | Unique job identifier |
+| `job_name`          | `TEXT`        | Unique human-readable name |
+| `job_type`          | `TEXT`        | `'sql'` or `'shell'` |
+| `command`           | `TEXT`        | SQL statement or shell command |
+| `schedule_interval` | `INTERVAL`    | Recurrence interval (`NULL` for one-time jobs) |
+| `schedule_time`     | `TIMESTAMPTZ` | Start time (nullable) |
+| `enabled`           | `BOOLEAN`     | Whether the job is active |
+| `last_run`          | `TIMESTAMPTZ` | Start of the last run |
+| `next_run`          | `TIMESTAMPTZ` | Next scheduled run (`NULL` when disabled) |
+| `last_status`       | `BOOLEAN`     | Whether the last run succeeded |
+| `last_message`      | `TEXT`        | `'Success'` or the error message of the last run |
+| `max_attempts`      | `INT`         | Consecutive failures before the job is disabled |
+| `current_attempts`  | `INT`         | Current number of consecutive failures |
+| `created_at`        | `TIMESTAMPTZ` | Creation time |
+| `updated_at`        | `TIMESTAMPTZ` | Last modification time |
+
+### Table `scheduler.job_logs`
+
+| Column     | Type          | Description |
+| ---------- | ------------- | ----------- |
+| `log_id`   | `SERIAL`      | Unique log entry identifier |
+| `job_id`   | `INT`         | The job (rows are deleted together with the job) |
+| `run_time` | `TIMESTAMPTZ` | Start of the run |
+| `status`   | `BOOLEAN`     | Whether the run succeeded |
+| `message`  | `TEXT`        | `'Success'` or the error message |
+| `duration` | `INTERVAL`    | How long the run took |
+
+## Examples
+
+### A recurring SQL job
 
 ```sql
 SELECT scheduler.add_or_update_job(
     'cleanup_old_records',
     'sql',
-    $$DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '30 days'$$,
-    '1 day',        -- run every day
-    '2025-07-09 00:00:00+00', -- time to start
-    3               -- retry up to 3 times on failure
+    $$DELETE FROM audit_logs WHERE created_at < now() - interval '30 days'$$,
+    '1 day',                   -- every day
+    '2027-01-01 03:00:00+00',  -- starting at 03:00 UTC
+    3                          -- disable after 3 failures in a row
 );
 ```
 
-### Adding a One-Time Shell Job
+### A one-time shell job
 
 ```sql
 SELECT scheduler.add_or_update_job(
     'notify_backup',
     'shell',
-    'echo Backup completed | mail -s "Backup" admin@example.com',
+    'echo "Backup completed" | mail -s "Backup" admin@example.com',
     NULL,
-    '2025-07-10 15:30:00+00'
+    '2027-01-10 15:30:00+00'
 );
 ```
 
-### Disabling a Job
+### Keeping the log small, using the scheduler itself
 
 ```sql
-SELECT scheduler.toggle_job('cleanup_old_records', FALSE);
+SELECT scheduler.add_or_update_job(
+    'purge_job_logs',
+    'sql',
+    $$DELETE FROM scheduler.job_logs WHERE run_time < now() - interval '14 days'$$,
+    '1 day'
+);
 ```
 
-### Deleting a Job
+### Managing jobs
 
 ```sql
+SELECT scheduler.toggle_job('cleanup_old_records', false);  -- pause
+SELECT scheduler.toggle_job('cleanup_old_records', true);   -- resume
 SELECT scheduler.delete_job('notify_backup');
 ```
 
-### Inspecting Jobs and Logs
+### Inspecting jobs and their history
 
 ```sql
--- List all jobs and statuses
-SELECT job_id, job_name, enabled, next_run, last_status
+SELECT job_name, enabled, next_run, last_status, last_message
 FROM scheduler.jobs
 ORDER BY next_run;
 
--- View execution history for a job
-SELECT run_time, status, duration, message
-FROM scheduler.job_logs
-WHERE job_id = (SELECT job_id FROM scheduler.jobs WHERE job_name = 'cleanup_old_records')
-ORDER BY run_time DESC;
+SELECT l.run_time, l.status, l.duration, l.message
+FROM scheduler.job_logs l
+JOIN scheduler.jobs j USING (job_id)
+WHERE j.job_name = 'cleanup_old_records'
+ORDER BY l.run_time DESC
+LIMIT 20;
 ```
+
+## Security notes
+
+* Shell jobs run as the operating system user of the PostgreSQL server, with
+  its permissions. Treat the right to create jobs like superuser access.
+* SQL jobs run as the bootstrap superuser. Do not build `command` from
+  untrusted input.
+* Since 1.1, `EXECUTE` on the API functions is revoked from `PUBLIC`.
 
 ## Testing
 
-The extension ships two kinds of tests:
+The extension has two test suites:
 
-* **Regression tests** (`sql/*.sql` + `expected/*.out`) driven by
-  `pg_regress`. They cover the public API, the `next_run` scheduling
-  triggers and the execution/retry logic.
-  * `scheduler-test` - core add/update/toggle/delete and execution logging.
-  * `scheduler-api` - job definition API and table constraints.
-  * `scheduler-schedule` - `next_run` computation and the `updated_at` trigger.
-  * `scheduler-execute` - execution, failure/retry, disable and log cascade.
-* **TAP tests** (`t/*.pl`) driven by `prove`. They start a real cluster with
-  `shared_preload_libraries = 'scheduler'` and check that the background
-  worker dispatches due jobs, retries failures, respects disabled jobs and
-  reacts to configuration reloads.
+* **Regression tests** (`sql/*.sql`, `expected/*.out`, run by `pg_regress`):
+  * `scheduler-test`: basic add, update, toggle, delete and execution logging.
+  * `scheduler-api`: the job definition API and the table constraints.
+  * `scheduler-schedule`: how `next_run` is computed and the `updated_at` trigger.
+  * `scheduler-execute`: execution, failures, retries, one-time jobs and deleting logs with their job.
+  * `scheduler-upgrade`: installing 1.0 and updating it to 1.1.
+* **TAP tests** (`t/*.pl`, run by `prove`): they start a real cluster with
+  the library preloaded and check that the background worker:
+  * runs due SQL and shell jobs;
+  * retries failing jobs and then disables them;
+  * skips disabled jobs and runs a one-time job exactly once;
+  * handles reloads (an invalid interval, a database change).
+  TAP tests need PostgreSQL built with `--enable-tap-tests` and the
+  `IPC::Run` Perl module.
 
-Install the extension and run both suites against a running server:
+Run both suites against an installed server:
 
 ```sh
 make USE_PGXS=1 install
 make USE_PGXS=1 installcheck
 ```
 
-**Note**: Ensure that `pg_config` is in your `PATH`, so that `make USE_PGXS=1`
-can locate PostgreSQL build settings.
+Or let `run_tests.sh` set up a throwaway cluster, build, install, test and
+stop it:
+
+```sh
+./run_tests.sh                                   # uses pg_config from PATH
+PG_CONFIG=/path/to/pg_config SUDO= ./run_tests.sh  # writable install, no sudo
+```
+
+## License
+
+[MIT](LICENSE)

@@ -1,26 +1,19 @@
-# PostgreSQL Job Scheduler Extension
-EXTENSION = scheduler
-DATA = scheduler--1.0.sql
-PGFILEDESC = "pg_scheduler - flexible SQL/shell job scheduler"
+# pg_scheduler - job scheduler extension for PostgreSQL
 
-# needs 'cause of libpq library 
+EXTENSION = scheduler
 MODULE_big = scheduler
 OBJS = scheduler.o
+DATA = scheduler--1.0.sql scheduler--1.0--1.1.sql
+PGFILEDESC = "pg_scheduler - SQL/shell job scheduler"
 
-SHLIB_LINK = -lpq
+REGRESS = scheduler-test scheduler-api scheduler-schedule scheduler-execute scheduler-upgrade
+REGRESS_OPTS = --load-extension=scheduler
 
-PG_CPPFLAGS = -I$(shell pg_config --includedir) -I.
-
-REGRESS = scheduler-test scheduler-api scheduler-schedule scheduler-execute
-REGRESS_OPTS = \
-    --inputdir=./ \
-    --load-extension=scheduler
-
-# Enable TAP tests (t/*.pl) that exercise the background worker end to end.
+# End-to-end tests of the background worker (t/*.pl)
 TAP_TESTS = 1
 
 ifdef USE_PGXS
-PG_CONFIG = pg_config
+PG_CONFIG ?= pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 else

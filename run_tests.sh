@@ -1,34 +1,47 @@
-#!/bin/bash
-# run_tests.sh - Automate building and testing the pg_scheduler extension
+#!/usr/bin/env bash
+# run_tests.sh - build, install and test pg_scheduler against a local cluster
+#
+# Creates a throwaway cluster (if needed), installs the extension, starts the
+# server, runs `make installcheck` (regression + TAP tests) and stops the
+# server again.  Every setting can be overridden through the environment:
+#
+#   PG_CONFIG  pg_config of the target installation (default: from $PATH)
+#   PGDATA     data directory of the test cluster   (default: ./tmp_cluster)
+#   PGPORT     port of the test cluster              (default: 5433)
+#   JOBS       parallel make jobs                    (default: 4)
+#   SUDO       command prefix for `make install`; set SUDO= when the
+#              installation directory is writable    (default: sudo)
+#
+# On failure, see regression.diffs and tmp_check/log/.
 
-set -e  # Exit on any error (except specially handled ones)
+set -euo pipefail
 
-# Settings (override via environment variables)
-PG_CONFIG="${PG_CONFIG:-$HOME/postgres-custom/bin/pg_config}"
-PGCTL="${PGCTL:-$HOME/postgres-custom/bin/pg_ctl}"
-PGDATA="${PGDATA:-$HOME/pgdata-custom}"
-PGPORT="${PGPORT:-5432}"
+PG_CONFIG="${PG_CONFIG:-$(command -v pg_config || true)}"
+if [ -z "$PG_CONFIG" ]; then
+    echo "pg_config not found: add it to PATH or set PG_CONFIG" >&2
+    exit 1
+fi
+
+# Change to the script's directory (the extension root)
+cd "$(dirname "$0")"
+
+BINDIR="$("$PG_CONFIG" --bindir)"
+PGCTL="${PGCTL:-$BINDIR/pg_ctl}"
+INITDB="$BINDIR/initdb"
+PGDATA="${PGDATA:-$PWD/tmp_cluster}"
+PGPORT="${PGPORT:-5433}"
 JOBS="${JOBS:-4}"
 SUDO="${SUDO-sudo}"
 
-# Tools derived from pg_config
-BINDIR="$(dirname "$PG_CONFIG")"
-INITDB="$BINDIR/initdb"
-
-# Function to stop the PostgreSQL server and clean up build artifacts
-# (called on exit)
+# Stop the server on exit.  Build and test output is left in place so that
+# failures can be inspected.
 cleanup() {
     echo ">>> Stopping PostgreSQL server..."
-    "$PGCTL" stop -D "$PGDATA" -m fast 2>/dev/null || true
-    echo ">>> Cleaning up build artifacts..."
-    make USE_PGXS=1 PG_CONFIG="$PG_CONFIG" clean 2>/dev/null || true
+    "$PGCTL" stop -D "$PGDATA" -m fast >/dev/null 2>&1 || true
 }
 
 # Trap EXIT to ensure cleanup is called on normal or abnormal exit
 trap cleanup EXIT
-
-# Change to the script's directory (assumed to be the extension root)
-cd "$(dirname "$0")"
 
 # 0. Create a test cluster if it does not exist yet
 if [ ! -d "$PGDATA" ]; then
@@ -52,24 +65,22 @@ make USE_PGXS=1 PG_CONFIG="$PG_CONFIG" -j"$JOBS"
 
 # 3. Install into the target PostgreSQL
 echo ">>> Installing extension"
-$SUDO make USE_PGXS=1 PG_CONFIG="$PG_CONFIG" install
+${SUDO:+$SUDO }make USE_PGXS=1 PG_CONFIG="$PG_CONFIG" install
 
 # 4. Start the server (ignore errors if already running)
 echo ">>> Starting PostgreSQL server"
-"$PGCTL" start -D "$PGDATA" -l "$PGDATA/server.log" || {
+"$PGCTL" start -D "$PGDATA" -l "$PGDATA/server.log" -w || {
     echo ">>> Failed to start server, maybe it's already running. Checking status..."
     "$PGCTL" status -D "$PGDATA"
 }
 
-# Give the server a moment to fully start
-sleep 2
-
 # Determine which role to connect as (the cluster may have been created by the
 # OS user or by "postgres"; do not assume either).
 export PGHOST="${PGHOST:-localhost}"
+PGUSER="${PGUSER:-}"
 export PGPORT
-if [ -z "${PGUSER:-}" ]; then
-    for candidate in "$USER" postgres; do
+if [ -z "$PGUSER" ]; then
+    for candidate in "$(id -un)" postgres; do
         if "$BINDIR/psql" -h "$PGHOST" -p "$PGPORT" -U "$candidate" -d postgres \
              -tAc 'SELECT 1' >/dev/null 2>&1; then
             PGUSER="$candidate"

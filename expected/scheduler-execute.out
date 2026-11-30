@@ -157,11 +157,60 @@ SELECT scheduler.execute_shell_command('true');
  
 (1 row)
 
--- 7. Deleting a job cascades to its logs
+-- 7. A successful run advances a recurring job by its interval
+SELECT next_run = last_run + schedule_interval AS next_run_advanced, enabled
+  FROM scheduler.jobs WHERE job_name = 'exec_sql';
+ next_run_advanced | enabled 
+-------------------+---------
+ t                 | t
+(1 row)
+
+-- 8. A one-time job is disabled after a successful run, and retried after a failure
+SELECT scheduler.add_or_update_job('exec_once', 'sql', 'SELECT 1', NULL, '2000-01-01 00:00:00+00', 3);
+NOTICE:  Job "exec_once" created successfully
+ add_or_update_job 
+-------------------
+ created
+(1 row)
+
+SELECT scheduler.execute_job((SELECT job_id FROM scheduler.jobs WHERE job_name = 'exec_once'));
+ execute_job 
+-------------
+ 
+(1 row)
+
+SELECT enabled, next_run IS NULL AS next_run_null, last_status
+  FROM scheduler.jobs WHERE job_name = 'exec_once';
+ enabled | next_run_null | last_status 
+---------+---------------+-------------
+ f       | t             | t
+(1 row)
+
+SELECT scheduler.add_or_update_job('exec_once_fail', 'sql', 'SELECT 1/0', NULL, '2000-01-01 00:00:00+00', 3);
+NOTICE:  Job "exec_once_fail" created successfully
+ add_or_update_job 
+-------------------
+ created
+(1 row)
+
+SELECT scheduler.execute_job((SELECT job_id FROM scheduler.jobs WHERE job_name = 'exec_once_fail'));
+ execute_job 
+-------------
+ 
+(1 row)
+
+SELECT enabled, next_run = schedule_time AS still_due, current_attempts
+  FROM scheduler.jobs WHERE job_name = 'exec_once_fail';
+ enabled | still_due | current_attempts 
+---------+-----------+------------------
+ t       | t         |                1
+(1 row)
+
+-- 9. Deleting a job cascades to its logs
 SELECT count(*) AS total_logs_before FROM scheduler.job_logs;
  total_logs_before 
 -------------------
-                 5
+                 7
 (1 row)
 
 SELECT scheduler.delete_job('exec_fail');
@@ -173,7 +222,7 @@ SELECT scheduler.delete_job('exec_fail');
 SELECT count(*) AS total_logs_after FROM scheduler.job_logs;
  total_logs_after 
 ------------------
-                3
+                5
 (1 row)
 
 -- cleanup
@@ -191,6 +240,18 @@ SELECT scheduler.delete_job('exec_shell');
 (1 row)
 
 SELECT scheduler.delete_job('exec_off');
+ delete_job 
+------------
+ 
+(1 row)
+
+SELECT scheduler.delete_job('exec_once');
+ delete_job 
+------------
+ 
+(1 row)
+
+SELECT scheduler.delete_job('exec_once_fail');
  delete_job 
 ------------
  
