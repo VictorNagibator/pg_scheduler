@@ -55,7 +55,21 @@ SELECT status, message FROM scheduler.job_logs l JOIN scheduler.jobs j USING (jo
   WHERE j.job_name = 'exec_shell';
 SELECT scheduler.execute_shell_command('true');
 
--- 7. Deleting a job cascades to its logs
+-- 7. A successful run advances a recurring job by its interval
+SELECT next_run = last_run + schedule_interval AS next_run_advanced, enabled
+  FROM scheduler.jobs WHERE job_name = 'exec_sql';
+
+-- 8. A one-time job is disabled after a successful run, and retried after a failure
+SELECT scheduler.add_or_update_job('exec_once', 'sql', 'SELECT 1', NULL, '2000-01-01 00:00:00+00', 3);
+SELECT scheduler.execute_job((SELECT job_id FROM scheduler.jobs WHERE job_name = 'exec_once'));
+SELECT enabled, next_run IS NULL AS next_run_null, last_status
+  FROM scheduler.jobs WHERE job_name = 'exec_once';
+SELECT scheduler.add_or_update_job('exec_once_fail', 'sql', 'SELECT 1/0', NULL, '2000-01-01 00:00:00+00', 3);
+SELECT scheduler.execute_job((SELECT job_id FROM scheduler.jobs WHERE job_name = 'exec_once_fail'));
+SELECT enabled, next_run = schedule_time AS still_due, current_attempts
+  FROM scheduler.jobs WHERE job_name = 'exec_once_fail';
+
+-- 9. Deleting a job cascades to its logs
 SELECT count(*) AS total_logs_before FROM scheduler.job_logs;
 SELECT scheduler.delete_job('exec_fail');
 SELECT count(*) AS total_logs_after FROM scheduler.job_logs;
@@ -65,3 +79,5 @@ DROP TABLE scheduler.exec_target;
 SELECT scheduler.delete_job('exec_sql');
 SELECT scheduler.delete_job('exec_shell');
 SELECT scheduler.delete_job('exec_off');
+SELECT scheduler.delete_job('exec_once');
+SELECT scheduler.delete_job('exec_once_fail');

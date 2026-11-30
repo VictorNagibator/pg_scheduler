@@ -121,22 +121,48 @@ is( $node->safe_psql(
 	'disabled job is not executed');
 
 # ------------------------------------------------------------
-# Configuration reload: an invalid wake interval is rejected with a warning
+# Configuration reload: an invalid wake interval is rejected and the
+# previous value stays in effect
 # ------------------------------------------------------------
+my $log_offset = -s $node->logfile;
 $node->append_conf('postgresql.conf', "scheduler.wake_interval = 'nonsense'");
 $node->reload;
 
-# The worker processes the reload asynchronously, so poll the log briefly.
-my $found = 0;
-for (1 .. 100)
+ok( wait_for_log($node, qr/Invalid interval format "nonsense"/, $log_offset),
+	'invalid wake interval reported on reload');
+is($node->safe_psql('postgres', 'SHOW scheduler.wake_interval'),
+	'1s', 'previous wake interval kept');
+
+# ------------------------------------------------------------
+# Changing scheduler.database moves the worker to the new database
+# ------------------------------------------------------------
+$node->safe_psql('postgres', 'CREATE DATABASE other');
+$node->safe_psql(
+	'other', q{
+	CREATE EXTENSION scheduler;
+	CREATE TABLE public.counter(x int);
+	SELECT scheduler.add_or_update_job(
+		'inc_other', 'sql', 'INSERT INTO public.counter VALUES (1)', '1s', NULL, 3);
+});
+
+$node->append_conf('postgresql.conf', "scheduler.wake_interval = '1s'");
+$node->append_conf('postgresql.conf', "scheduler.database = 'other'");
+$node->reload;
+
+ok( $node->poll_query_until('other', 'SELECT count(*) >= 1 FROM public.counter'),
+	'worker runs jobs in the new database after a reload');
+
+sub wait_for_log
 {
-	if ($node->log_contains('Invalid interval format'))
+	my ($node, $re, $offset) = @_;
+
+	# The reload is processed asynchronously, so poll the log briefly.
+	for (1 .. 100)
 	{
-		$found = 1;
-		last;
+		return 1 if substr(slurp_file($node->logfile), $offset) =~ $re;
+		select(undef, undef, undef, 0.1);
 	}
-	select(undef, undef, undef, 0.1);
+	return 0;
 }
-ok($found, 'invalid wake interval reported on reload');
 
 done_testing();

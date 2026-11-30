@@ -29,6 +29,20 @@ SELECT next_run = schedule_time AS next_run_is_start,
        schedule_interval IS NULL AS one_time
   FROM scheduler.jobs WHERE job_name = 'sched_once';
 
+-- One-time job without a start time runs as soon as possible
+SELECT scheduler.add_or_update_job('sched_asap', 'sql', 'SELECT 1', NULL, NULL, 3);
+SELECT next_run <= NOW() AS due_now
+  FROM scheduler.jobs WHERE job_name = 'sched_asap';
+
+-- Updates that do not touch the schedule keep next_run as is
+UPDATE scheduler.jobs SET next_run = '2040-01-01 00:00:00+00' WHERE job_name = 'sched_now';
+UPDATE scheduler.jobs SET command = 'SELECT 3' WHERE job_name = 'sched_now';
+SELECT next_run FROM scheduler.jobs WHERE job_name = 'sched_now';
+-- ... while changing the schedule recomputes it
+UPDATE scheduler.jobs SET schedule_interval = '3 hours' WHERE job_name = 'sched_now';
+SELECT next_run < '2040-01-01 00:00:00+00' AS recomputed
+  FROM scheduler.jobs WHERE job_name = 'sched_now';
+
 -- Disabled jobs never get a next_run
 SELECT scheduler.add_or_update_job('sched_off', 'sql', 'SELECT 1', '1 hour', NULL, 3);
 SELECT scheduler.toggle_job('sched_off', FALSE);
@@ -49,3 +63,4 @@ SELECT scheduler.delete_job('sched_past');
 SELECT scheduler.delete_job('sched_now');
 SELECT scheduler.delete_job('sched_once');
 SELECT scheduler.delete_job('sched_off');
+SELECT scheduler.delete_job('sched_asap');
